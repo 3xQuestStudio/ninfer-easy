@@ -209,11 +209,14 @@ function Run {
     }
     Ok "ready in $t s"
     Write-Host ""
-    Write-Host "   Chat in your browser:  http://localhost:$Port"
-    Write-Host "   API for your apps:     http://localhost:$Port/v1   (OpenAI- and Anthropic-compatible, model `"$Id`")"
+    # not every NInfer build carries the chat page (the Windows builds of 2026-12-08 do not)
+    try { Invoke-WebRequest -ErrorAction Stop -UseBasicParsing -TimeoutSec 3 "http://127.0.0.1:$Port/" | Out-Null; $webui = $true } catch { $webui = $false }
+    if ($webui) { Write-Host "   Chat in your browser:  http://localhost:$Port" }
+    else { Write-Host "   This NInfer build has no chat page. Chat with any OpenAI-compatible app pointed at the API below." }
+    Write-Host "   API for your apps:     http://localhost:$Port/v1   (OpenAI- and Anthropic-compatible, model `"$Id`", no API key)"
     Write-Host "   Stop: Ctrl+C"
     Write-Host ""
-    if (-not $NoBrowser) { Start-Process "http://localhost:$Port" }
+    if ($webui -and -not $NoBrowser) { Start-Process "http://localhost:$Port" }
     $seen = 0
     while (-not $p.HasExited) {
       Start-Sleep 1

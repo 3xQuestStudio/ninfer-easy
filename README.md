@@ -12,7 +12,7 @@ chmod +x ninfer-easy.sh
 ./ninfer-easy.sh run
 ```
 
-The chat opens at http://localhost:8080. The API is at http://localhost:8080/v1 and works with OpenAI and Anthropic clients.
+The chat opens at http://localhost:8080 (if your NInfer build has one; the Windows build does not). The API is at http://localhost:8080/v1 and works with OpenAI and Anthropic clients.
 
 ## Windows (PowerShell)
 
@@ -71,4 +71,4 @@ The script reads the GGUF header first. If something won't convert, it says so i
 ## Tested
 
 - Linux: Ubuntu 24.04 with an RTX 3090.
-- Windows 11 with an RTX 4090 (driver 610, PowerShell 5.1): `check`, the NInfer download, checksum and unpacking (also without 7-Zip, with the built-in `tar`). Full `run` test in progress.
+- Windows 11 with an RTX 4090 (driver 610, PowerShell 5.1, NInfer 2026-12-08.3): `check`, download, checksums, unpacking (also without 7-Zip, with the built-in `tar`) and `run` with the default 32K context. Loaded in 17 s, 270-370 tok/s in chat, OpenAI and Anthropic API both answered. The Windows build has **no chat page in the browser**: use any OpenAI-compatible chat app with `http://localhost:8080/v1`. The script needs about 22 GB of free VRAM, so close games and other GPU programs first; if the speed is far lower than this, check that nothing else uses the card.

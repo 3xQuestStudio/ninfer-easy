@@ -190,11 +190,13 @@ run() {
   done
   ok "ready in ${t}s"
   echo
-  echo "   Chat in your browser:  http://localhost:$PORT"
-  echo "   API for your apps:     http://localhost:$PORT/v1   (OpenAI- and Anthropic-compatible, model \"$ID\")"
+  local webui=; curl -fs -m 3 -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null && webui=1
+  if [ -n "$webui" ]; then echo "   Chat in your browser:  http://localhost:$PORT"
+  else echo "   This NInfer build has no chat page. Chat with any OpenAI-compatible app pointed at the API below."; fi
+  echo "   API for your apps:     http://localhost:$PORT/v1   (OpenAI- and Anthropic-compatible, model \"$ID\", no API key)"
   echo "   Stop: Ctrl+C"
   echo
-  if [ -n "$BROWSER" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
+  if [ -n "$webui" ] && [ -n "$BROWSER" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
     xdg-open "http://localhost:$PORT" >/dev/null 2>&1 || true
   fi
   tail -n 0 -f "$log" --pid=$SPID 2>/dev/null &

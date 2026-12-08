@@ -2,11 +2,13 @@
 ninfer-easy (Windows) - NInfer + Qwen 4 35B-A3B on one NVIDIA card, without the fiddly parts.
 
   .\ninfer-easy.ps1 check                    is this PC ready?
-  .\ninfer-easy.ps1 run                      latest NInfer + Qwen 4 35B-A3B, then the chat opens
+  .\ninfer-easy.ps1 run                      looks at your card, picks the best Qwen 4 35B-A3B that fits, starts it
+  .\ninfer-easy.ps1 models                   which model and context fit this card (nothing is downloaded)
   .\ninfer-easy.ps1 convert my-qwen4.gguf    your own Qwen 4 35B-A3B GGUF (fine-tune, uncensored...) -> NInfer
   .\ninfer-easy.ps1 run -Model models\X.ninfer -Table models\X-ngram-table.ninfer
 
-Options:  -Dir DIR (default .\ninfer)  -Port N (8080)  -Ctx N (32768)  -Gpu N  -Release TAG (default: latest)
+Options:  -Dir DIR (default .\ninfer)  -Port N (8080)  -Ctx N (default: the most that fits)  -Gpu N  -Release TAG (default: latest)
+          -Quant q8_0|q4_k_m|iq4_xs|iq3_s|iq3_xxs-uncensored|iq2_s|iq1_s (skip the question)  -Vram GB (plan for this much free VRAM)  -Yes
           -Id NAME (model name for apps, default qwen4-35b-a3b)  -TableFormat iq4_nl|q8_0|bf16 (run: n-gram table, iq4_nl 11.5 GB by default)
           -Vision  -Mmproj FILE (convert)  -NoBrowser   run ... -- <extra ninfer-serve options>
 
@@ -18,7 +20,7 @@ param(
   [Parameter(Position = 1)][string]$Gguf = "",
   [string]$Dir = ".\ninfer",
   [int]$Port = 8080,
-  [int]$Ctx = 32768,
+  [int]$Ctx = 0,
   [string]$Gpu = "",
   [string]$Release = "",
   [string]$Model = "",
@@ -26,6 +28,9 @@ param(
   [string]$Mmproj = "",
   [string]$Id = "qwen4-35b-a3b",
   [ValidateSet("iq4_nl", "q8_0", "bf16")][string]$TableFormat = "iq4_nl",
+  [double]$Vram = 0,
+  [string]$Quant = "",
+  [switch]$Yes,
   [switch]$Vision,
   [switch]$NoBrowser,
   [Parameter(ValueFromRemainingArguments = $true)][string[]]$Extra
@@ -41,7 +46,20 @@ $MODEL_FILE = "Qwen4-35B-A3B-UD-IQ4_XS-ninfer-v3.ninfer"
 $TABLE_REPO = "WaveCut/Qwen4-35B-A3B-ngram-table-NInfer-v3"
 # n-gram tables by the author: BF16 41 GB (his recommendation), Q8_0 21.8 GB, IQ4_NL 11.5 GB (default here: smallest download)
 $BASE_REPO = "Qwen/Qwen4-35B-A3B"
-$NEED_VRAM_MIB = 22000
+# Ready NInfer files of Qwen 4 35B-A3B by WaveCut, best quality first. Bytes = file size on Hugging Face.
+$MODELS = @(
+  [pscustomobject]@{ Key = "q8_0";               Repo = "WaveCut/Qwen4-35B-A3B-Q8_0-NInfer-v3";                       File = "Qwen4-35B-A3B-Q8_0-ninfer-v3.ninfer";                       Bytes = 39374825216; Note = "best quality (48 GB cards)" },
+  [pscustomobject]@{ Key = "q4_k_m";             Repo = "WaveCut/Qwen4-35B-A3B-UD-Q4_K_M-NInfer-v3";                  File = "Qwen4-35B-A3B-UD-Q4_K_M-ninfer-v3.ninfer";                  Bytes = 24811153152; Note = "very good (32 GB cards)" },
+  [pscustomobject]@{ Key = "iq4_xs";             Repo = "WaveCut/Qwen4-35B-A3B-UD-IQ4_XS-NInfer-v3";                  File = "Qwen4-35B-A3B-UD-IQ4_XS-ninfer-v3.ninfer";                  Bytes = 21638727424; Note = "good, the one in our video (24 GB cards)" },
+  [pscustomobject]@{ Key = "iq3_s";              Repo = "WaveCut/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-NInfer-v3";              File = "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-ninfer-v3.ninfer";              Bytes = 18232594688; Note = "a bit weaker, more room for context" },
+  [pscustomobject]@{ Key = "iq3_xxs-uncensored"; Repo = "WaveCut/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-Uncensored-NInfer-v3"; File = "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-Uncensored-ninfer-v3.ninfer"; Bytes = 17282912512; Note = "uncensored version"; Extra = $true },
+  [pscustomobject]@{ Key = "iq2_s";              Repo = "WaveCut/Qwen4-35B-A3B-GSQ-RCO-IQ2_S-NInfer-v3";              File = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-ninfer-v3.ninfer";              Bytes = 14969385216; Note = "noticeably weaker" },
+  [pscustomobject]@{ Key = "iq1_s";              Repo = "WaveCut/Qwen4-35B-A3B-UD-IQ1_S-NInfer-v3";                   File = "Qwen4-35B-A3B-UD-IQ1_S-ninfer-v3.ninfer";                   Bytes = 10850150144; Note = "weakest, for 16 GB cards" }
+)
+# Memory on the card, measured with IQ4_XS on an RTX 4090 (Windows, 2026-12-08): the file + about 470 MiB
+# for buffers + 23.5 MiB per 1,024 tokens of context (BF16 KV cache); we keep 200 MiB spare.
+$BASE_MIB = 470; $KV_MIB_PER_1K = 23.5; $SPARE_MIB = 200
+$MIN_CTX = 4096; $GOOD_CTX = 16384; $MAX_CTX = 131072
 
 function Say($m)  { Write-Host ">> $m" -ForegroundColor Magenta }
 function Ok($m)   { Write-Host "OK $m" -ForegroundColor Green }
@@ -76,8 +94,9 @@ function Check([switch]$Strict) {
   Pick-Gpu
   Ok "GPU $($GpuInfo.Index): $($GpuInfo.Name), compute $($GpuInfo.CC), $($GpuInfo.Free) MiB free"
   if ($GpuInfo.CC -and [int]($GpuInfo.CC.Split(".")[0]) -lt 7) { Die "this card is older than Volta (compute $($GpuInfo.CC)); NInfer needs compute 7.0 or newer" }
-  if ($GpuInfo.Free -lt $NEED_VRAM_MIB) {
-    $m = "Qwen 4 35B-A3B (IQ4_XS) needs a 24 GB card with about $NEED_VRAM_MIB MiB free; GPU $($GpuInfo.Index) has $($GpuInfo.Free) MiB free"
+  $small = Need-MiB ($MODELS[-1].Bytes) $MIN_CTX
+  if ((Budget-MiB) -lt $small) {
+    $m = "the smallest Qwen 4 35B-A3B needs about $([math]::Round($small / 1024, 1)) GB of free VRAM; GPU $($GpuInfo.Index) has $([math]::Round((Budget-MiB) / 1024, 1)) GB free"
     if ($Strict) { Die "$m - close other GPU programs (games, browsers with video) or pick a card with -Gpu N" } else { Warn $m }
   }
   $vc = (Test-Path "$env:WINDIR\System32\vcruntime140_1.dll") -and (Test-Path "$env:WINDIR\System32\msvcp140.dll")
@@ -86,7 +105,62 @@ function Check([switch]$Strict) {
     $m = "the Microsoft Visual C++ 2015-2022 runtime is missing. Install it: winget install Microsoft.VCRedist.2015+.x64  (or https://aka.ms/vs/17/release/vc_redist.x64.exe)"
     if ($Strict) { Die $m } else { Warn $m }
   }
-  Ok "free disk for $Dir : $(Gb (FreeBytes $Dir)) (the model + table take about 33 GB)"
+  Ok "free disk for $Dir : $(Gb (FreeBytes $Dir)) (model 11-39 GB depending on the card + n-gram table 11.5 GB)"
+}
+
+# ---------------------------------------------------------------- which model fits
+function Budget-MiB { if ($Vram -gt 0) { return [double]$Vram * 1024 } else { return [double]$GpuInfo.Free } }
+function Need-MiB([double]$bytes, [int]$ctx) { return $bytes / 1MB + $BASE_MIB + $SPARE_MIB + $KV_MIB_PER_1K * $ctx / 1024 }
+function Fit-Ctx([double]$bytes) {
+  $left = (Budget-MiB) - $bytes / 1MB - $BASE_MIB - $SPARE_MIB
+  $c = [int]([math]::Floor($left / $KV_MIB_PER_1K) * 1024)
+  if ($c -gt $MAX_CTX) { $c = $MAX_CTX }
+  return $c
+}
+function Ctx-Text([int]$c) { if ($c -lt $MIN_CTX) { return "does not fit" } else { return "fits, context up to $([math]::Floor($c / 1024))K" } }
+
+function Show-Models {
+  $b = Budget-MiB
+  if ($Vram -gt 0) { Say "planning for $Vram GB of free VRAM (-Vram)" } else { Say "GPU $($GpuInfo.Index) $($GpuInfo.Name): $([math]::Round($b / 1024, 1)) GB of VRAM free right now" }
+  $script:Rec = $null
+  for ($i = 0; $i -lt $MODELS.Count; $i++) {
+    $m = $MODELS[$i]; $c = Fit-Ctx $m.Bytes
+    if ($null -eq $Rec -and -not $m.Extra -and $c -ge $GOOD_CTX) { $script:Rec = $i }
+  }
+  if ($null -eq $Rec) { for ($i = $MODELS.Count - 1; $i -ge 0; $i--) { if ((Fit-Ctx $MODELS[$i].Bytes) -ge $MIN_CTX) { $script:Rec = $i; break } } }
+  Write-Host ""
+  for ($i = 0; $i -lt $MODELS.Count; $i++) {
+    $m = $MODELS[$i]; $c = Fit-Ctx $m.Bytes
+    $mark = "  "; if ($i -eq $Rec) { $mark = "->" }
+    $line = "{0} {1}  {2,-19} {3,5:N1} GB  {4,-27} {5}" -f $mark, ($i + 1), $m.Key, ($m.Bytes / 1e9), (Ctx-Text $c), $m.Note
+    if ($c -lt $MIN_CTX) { Write-Host $line -ForegroundColor DarkGray } elseif ($i -eq $Rec) { Write-Host $line -ForegroundColor Green } else { Write-Host $line }
+  }
+  Write-Host ""
+  Write-Host "   Bigger file = smarter model. Context = how much text it keeps in mind at once (1K is about 750 words)."
+  Write-Host "   Free VRAM depends on what else runs: close games and video in browsers to fit a bigger model."
+  Write-Host ""
+}
+
+function Choose-Model {
+  Show-Models
+  if ($Quant) {
+    $i = -1; for ($k = 0; $k -lt $MODELS.Count; $k++) { if ($MODELS[$k].Key -eq $Quant.ToLower()) { $i = $k } }
+    if ($i -lt 0) { Die "-Quant $Quant is not one of: $(($MODELS | ForEach-Object { $_.Key }) -join ', ')" }
+  } elseif ($null -eq $Rec) {
+    Die "no Qwen 4 35B-A3B fits in $([math]::Round((Budget-MiB) / 1024, 1)) GB of free VRAM - close other GPU programs, or use a bigger card"
+  } elseif ($Yes -or [Console]::IsInputRedirected) {
+    $i = $Rec
+  } else {
+    $ans = Read-Host "Which one? Enter = $($Rec + 1) ($($MODELS[$Rec].Key))"
+    if ($ans -eq "") { $i = $Rec } elseif ($ans -match '^\d+$' -and [int]$ans -ge 1 -and [int]$ans -le $MODELS.Count) { $i = [int]$ans - 1 } else { Die "type a number from 1 to $($MODELS.Count)" }
+  }
+  $script:Pick = $MODELS[$i]
+  $fit = Fit-Ctx $Pick.Bytes
+  if ($Ctx -le 0) {
+    if ($fit -lt $MIN_CTX) { Die "$($Pick.Key) does not fit in $([math]::Round((Budget-MiB) / 1024, 1)) GB of free VRAM - pick a smaller one" }
+    $script:Ctx = $fit
+  } elseif ($Ctx -gt $fit) { Warn "-Ctx $Ctx is more than fits ($fit) - the server may refuse to start" }
+  Ok "model $($Pick.Key), context $Ctx tokens"
 }
 
 # ---------------------------------------------------------------- downloads
@@ -176,18 +250,25 @@ function Q($s) { if ($s -match '[\s"]') { '"' + ($s -replace '"', '\"') + '"' } 
 
 function Run {
   Check -Strict
-  Get-Release
   $md = Join-Path $Dir "models"; New-Item -ItemType Directory -Force -Path $md | Out-Null
   if ($Model) {
     if (-not (Test-Path $Model)) { Die "no such model file: $Model" }
     $script:Model = (Resolve-Path $Model).Path
     if ($Table) { if (-not (Test-Path $Table)) { Die "no such table file: $Table" }; $script:Table = (Resolve-Path $Table).Path }
+    if ($Ctx -le 0) {
+      $script:Ctx = Fit-Ctx (Get-Item $Model).Length
+      if ($Ctx -lt $MIN_CTX) { Die "$(Split-Path $Model -Leaf) does not fit in $([math]::Round((Budget-MiB) / 1024, 1)) GB of free VRAM" }
+      Ok "context $Ctx tokens (the most that fits next to this model)"
+    }
+    Get-Release
   } else {
+    Choose-Model
+    Get-Release
     $TABLE_FILE = "Qwen4-35B-A3B-ngram-table-$($TableFormat.ToUpper())-ninfer-v3.ninfer"
-    Say "Qwen 4 35B-A3B (ready NInfer files by WaveCut, n-gram table $($TableFormat.ToUpper()))"
-    Hf-Fetch $MODEL_REPO $MODEL_FILE (Join-Path $md $MODEL_FILE)
+    Say "Qwen 4 35B-A3B $($Pick.Key) (ready NInfer files by WaveCut, n-gram table $($TableFormat.ToUpper()))"
+    Hf-Fetch $Pick.Repo $Pick.File (Join-Path $md $Pick.File)
     Hf-Fetch $TABLE_REPO $TABLE_FILE (Join-Path $md $TABLE_FILE)
-    $script:Model = Join-Path $md $MODEL_FILE; $script:Table = Join-Path $md $TABLE_FILE
+    $script:Model = Join-Path $md $Pick.File; $script:Table = Join-Path $md $TABLE_FILE
   }
   $a = @((Q $Model), "--model-id", $Id, "--max-context", $Ctx, "--port", $Port)
   if ($Table) { $a += @("--ngram-table", (Q $Table)) }
@@ -371,7 +452,8 @@ function Convert-Model {
 
 switch ($Command.ToLower()) {
   "check"   { Check }
+  "models"  { Check; Show-Models }
   "run"     { Run }
   "convert" { Convert-Model }
-  default   { (Get-Content $PSCommandPath -TotalCount 15) | Select-Object -Skip 1 | ForEach-Object { Write-Host $_ } }
+  default   { $h = Get-Content $PSCommandPath; $end = [array]::IndexOf($h, "#>"); $h[1..($end - 1)] | ForEach-Object { Write-Host $_ } }
 }

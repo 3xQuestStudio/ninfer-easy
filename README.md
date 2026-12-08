@@ -26,17 +26,34 @@ powershell -ExecutionPolicy Bypass -File .\ninfer-easy.ps1 run
 | Command | What it does |
 |---|---|
 | `check` | Checks the driver, the card, free VRAM and disk (and the VC++ runtime on Windows) |
-| `run` | Downloads the latest NInfer build and Qwen 4 35B-A3B IQ4_XS with its n-gram table (about 33 GB, once). Then it starts the server and opens the chat. `--table-format bf16` takes the author's recommended 41 GB table instead of the 11.5 GB one |
+| `models` | Shows which Qwen 4 35B-A3B fits your card and how much context it gets. Downloads nothing |
+| `run` | Looks at the free VRAM, suggests the best model that fits (Enter takes it, or type another number), sets the largest context that fits, downloads the latest NInfer build, the model and its n-gram table (once), then starts the server. `--table-format bf16` takes the author's recommended 41 GB table instead of the 11.5 GB one |
 | `run --model X.ninfer --table T.ninfer` | Starts a model you converted |
 | `convert my-qwen4.gguf` | Converts a Qwen 4 35B-A3B GGUF into a model file and its n-gram table. Downloads are done once: CPU PyTorch (about 1 GB), the converter source and the Qwen 4 config. On our box the first run took about 4.5 minutes (91 s for the model itself); later runs skip the downloads |
 
-Options: `--dir`, `--port`, `--ctx`, `--gpu`, `--release`, `--id` (model name for apps), `--table-format iq4_nl|q8_0|bf16` (run), `--vision`, `--mmproj` (convert), `--no-browser`. On Windows the same options start with one dash: `-Dir`, `-Port`, `-Gpu`, `-Model`, `-Table` and so on. Anything after `--` goes straight to `ninfer-serve`.
+Options: `--quant KEY` (skip the question), `--vram GB` (plan for this much free VRAM, for example to see what a friend's card would run), `--yes` (take the suggestion without asking), `--dir`, `--port`, `--ctx` (default: the most that fits), `--gpu`, `--release`, `--id` (model name for apps), `--table-format iq4_nl|q8_0|bf16` (run), `--vision`, `--mmproj` (convert), `--no-browser`. On Windows the same options start with one dash: `-Quant`, `-Vram`, `-Yes`, `-Dir`, `-Port`, `-Gpu`, `-Model`, `-Table` and so on. Anything after `--` goes straight to `ninfer-serve`.
+
+## Which model for which card
+
+The script picks for you; this is what it chooses from. All are ready NInfer files of Qwen 4 35B-A3B by WaveCut on Hugging Face.
+
+| Key | File | Card (free VRAM) | Note |
+|---|---|---|---|
+| `q8_0` | 39.4 GB | 48 GB | best quality |
+| `q4_k_m` | 24.8 GB | 32 GB (RTX 5090) | very good |
+| `iq4_xs` | 21.6 GB | 24 GB (RTX 3090 / 4090), about 22 GB free | good, the one in our video |
+| `iq3_s` | 18.2 GB | 20-24 GB | a bit weaker, more room for context |
+| `iq3_xxs-uncensored` | 17.3 GB | 20-24 GB | uncensored version (only on request) |
+| `iq2_s` | 15.0 GB | 16-20 GB | noticeably weaker |
+| `iq1_s` | 10.9 GB | 12-16 GB | weakest |
+
+Memory on the card = the file + about 0.5 GB + about 23.5 MB per 1,000 tokens of context (measured with IQ4_XS on an RTX 4090). The script suggests the best model that still leaves at least 16K of context, and gives it the largest context that fits, up to 128K. Free VRAM is what counts, not the card's size: Windows, browsers and games take some, so close them first. We ran only IQ4_XS ourselves; the other sizes come from the files and the same formula.
 
 ## Requirements
 
-- An NVIDIA card with 24 GB (RTX 3090 or 4090). It must be Volta or newer. RTX 50 cards get the CUDA 13 build automatically.
+- An NVIDIA card with 12 GB or more (24 GB for the model in our video). It must be Volta or newer. RTX 50 cards get the CUDA 13 build automatically.
 - An NVIDIA driver for CUDA 12 or newer. No CUDA Toolkit is needed.
-- About 35 GB of disk.
+- Disk: the model (11-39 GB) + the n-gram table (11.5 GB) + NInfer (about 1 GB).
 - On Windows, the Microsoft Visual C++ 2015–2022 runtime. If it is missing, `check` tells you.
 - For `convert` you also need Python 3.11+ and git. The GGUF must be a Qwen 4 35B-A3B (architecture `qwen4exp`). It can be one file that contains the n-gram table, or two parts (`-00001-of-00002`, `-00002-of-00002`). For other model families see [docs/weight-conversion.md](https://github.com/iamwavecut/ninfer-all/blob/master/docs/weight-conversion.md).
 
@@ -72,3 +89,4 @@ The script reads the GGUF header first. If something won't convert, it says so i
 
 - Linux: Ubuntu 24.04 with an RTX 3090.
 - Windows 11 with an RTX 4090 (driver 610, PowerShell 5.1, NInfer 2026-12-08.3): `check`, download, checksums, unpacking (also without 7-Zip, with the built-in `tar`) and `run` with the default 32K context. Loaded in 17 s, 270-370 tok/s in chat, OpenAI and Anthropic API both answered. The Windows build has **no chat page in the browser**: use any OpenAI-compatible chat app with `http://localhost:8080/v1`. The script needs about 22 GB of free VRAM, so close games and other GPU programs first; if the speed is far lower than this, check that nothing else uses the card.
+- The model and context picker (added 2026-12-08, after the runs above): its choices were checked for 8-48 GB of free VRAM on both scripts, but a full run with it has not been done yet.

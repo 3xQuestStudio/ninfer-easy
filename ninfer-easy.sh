@@ -2,11 +2,14 @@
 # ninfer-easy (Linux) — NInfer + Qwen 4 35B-A3B on one NVIDIA card, without the fiddly parts.
 #
 #   ./ninfer-easy.sh check                     is this machine ready?
-#   ./ninfer-easy.sh run                       latest NInfer + Qwen 4 35B-A3B, then the chat opens
+#   ./ninfer-easy.sh run                       looks at your card, picks the best Qwen 4 35B-A3B that fits, starts it
+#   ./ninfer-easy.sh models                    which model and context fit this card (nothing is downloaded)
 #   ./ninfer-easy.sh convert my-qwen4.gguf     your own Qwen 4 35B-A3B GGUF (fine-tune, uncensored...) -> NInfer
 #   ./ninfer-easy.sh run --model models/X.ninfer --table models/X-ngram-table.ninfer
 #
-# Options:  --dir DIR (default ./ninfer)   --port N (8080)   --ctx N (32768)   --gpu N
+# Options:  --dir DIR (default ./ninfer)   --port N (8080)   --ctx N (default: the most that fits)   --gpu N
+#           --quant q8_0|q4_k_m|iq4_xs|iq3_s|iq3_xxs-uncensored|iq2_s|iq1_s (skip the question)
+#           --vram GB (plan for this much free VRAM)   --yes
 #           --release TAG (default: latest)   --id NAME (model name for apps, default qwen4-35b-a3b)
 #           --table-format iq4_nl|q8_0|bf16 (run: n-gram table to download; iq4_nl 11.5 GB by default)
 #           --vision   --mmproj FILE (convert)   --no-browser
@@ -22,9 +25,21 @@ MODEL_FILE=Qwen4-35B-A3B-UD-IQ4_XS-ninfer-v3.ninfer
 TABLE_REPO=WaveCut/Qwen4-35B-A3B-ngram-table-NInfer-v3
 # n-gram tables by the author: BF16 41 GB (his recommendation), Q8_0 21.8 GB, IQ4_NL 11.5 GB (default here: smallest download)
 BASE_REPO=Qwen/Qwen4-35B-A3B
-NEED_VRAM_MIB=22000
+# Ready NInfer files of Qwen 4 35B-A3B by WaveCut, best quality first: key|repo|file|bytes|note
+MODELS=(
+  "q8_0|WaveCut/Qwen4-35B-A3B-Q8_0-NInfer-v3|Qwen4-35B-A3B-Q8_0-ninfer-v3.ninfer|39374825216|best quality (48 GB cards)"
+  "q4_k_m|WaveCut/Qwen4-35B-A3B-UD-Q4_K_M-NInfer-v3|Qwen4-35B-A3B-UD-Q4_K_M-ninfer-v3.ninfer|24811153152|very good (32 GB cards)"
+  "iq4_xs|WaveCut/Qwen4-35B-A3B-UD-IQ4_XS-NInfer-v3|Qwen4-35B-A3B-UD-IQ4_XS-ninfer-v3.ninfer|21638727424|good, the one in our video (24 GB cards)"
+  "iq3_s|WaveCut/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-NInfer-v3|Qwen4-35B-A3B-GSQ-RCO-IQ3_S-ninfer-v3.ninfer|18232594688|a bit weaker, more room for context"
+  "iq3_xxs-uncensored|WaveCut/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-Uncensored-NInfer-v3|Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-Uncensored-ninfer-v3.ninfer|17282912512|uncensored version"
+  "iq2_s|WaveCut/Qwen4-35B-A3B-GSQ-RCO-IQ2_S-NInfer-v3|Qwen4-35B-A3B-GSQ-RCO-IQ2_S-ninfer-v3.ninfer|14969385216|noticeably weaker"
+  "iq1_s|WaveCut/Qwen4-35B-A3B-UD-IQ1_S-NInfer-v3|Qwen4-35B-A3B-UD-IQ1_S-ninfer-v3.ninfer|10850150144|weakest, for 16 GB cards"
+)
+# Memory on the card, measured with IQ4_XS on an RTX 4090 (2026-12-08): the file + about 470 MiB for buffers
+# + 23.5 MiB per 1,024 tokens of context (BF16 KV cache); we keep 200 MiB spare.
+BASE_MIB=470 KV_MIB_PER_1K=23.5 SPARE_MIB=200 MIN_CTX=4096 GOOD_CTX=16384 MAX_CTX=131072
 
-DIR=./ninfer PORT=8080 CTX=32768 GPU= RELEASE= VISION= MMPROJ= BROWSER=1 MODEL= TABLE= ID=qwen4-35b-a3b EXTRA=() TABLE_FMT=iq4_nl
+DIR=./ninfer PORT=8080 CTX=0 GPU= RELEASE= VISION= MMPROJ= BROWSER=1 MODEL= TABLE= ID=qwen4-35b-a3b EXTRA=() TABLE_FMT=iq4_nl VRAM= QUANT= YES=
 
 say()  { printf '\033[1;35m»\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m✓\033[0m %s\n' "$*"; }
@@ -32,7 +47,7 @@ warn() { printf '\033[1;33m!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is missing — install it ($2)"; }
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 CMD=${1:-}; [ $# -gt 0 ] && shift
 POS=()
@@ -47,6 +62,9 @@ while [ $# -gt 0 ]; do
     --table) TABLE=$2; shift 2 ;;
     --id) ID=$2; shift 2 ;;
     --table-format) TABLE_FMT=$2; shift 2 ;;
+    --vram) VRAM=$2; shift 2 ;;
+    --quant) QUANT=$2; shift 2 ;;
+    --yes|-y) YES=1; shift ;;
     --mmproj) MMPROJ=$2; shift 2 ;;
     --vision) VISION=1; shift ;;
     --no-browser) BROWSER=; shift ;;
@@ -84,12 +102,67 @@ check() {
   pick_gpu
   ok "GPU $GPU: $GPU_NAME, compute ${GPU_CC:-?}, $GPU_FREE MiB free"
   if [ -n "$GPU_CC" ] && [ "${GPU_CC%%.*}" -lt 7 ]; then die "this card is older than Volta (compute $GPU_CC); NInfer needs compute 7.0 or newer"; fi
-  if [ "$GPU_FREE" -lt "$NEED_VRAM_MIB" ]; then
-    local msg="Qwen 4 35B-A3B (IQ4_XS) needs a 24 GB card with about $NEED_VRAM_MIB MiB free; GPU $GPU has $GPU_FREE MiB free"
+  local small; small=$(need_mib "$(field 6 4)" "$MIN_CTX")
+  if awk -v b="$(budget_mib)" -v n="$small" 'BEGIN{exit !(b < n)}'; then
+    local msg="the smallest Qwen 4 35B-A3B needs about $(awk -v n="$small" 'BEGIN{printf "%.1f", n/1024}') GB of free VRAM; GPU $GPU has $(awk -v b="$(budget_mib)" 'BEGIN{printf "%.1f", b/1024}') GB free"
     [ -n "$strict" ] && die "$msg — close other GPU programs or pick a card with --gpu N" || warn "$msg"
   fi
   ok "glibc $( (ldd --version 2>/dev/null || true) | head -1 | awk '{print $NF}') (tested: Ubuntu 24.04)"
-  ok "free disk in $DIR: $(gib "$(free_bytes "$DIR")") (the model + table take about 33 GB)"
+  ok "free disk in $DIR: $(gib "$(free_bytes "$DIR")") (model 11-39 GB depending on the card + n-gram table 11.5 GB)"
+}
+
+# ---------------------------------------------------------------- which model fits
+field() { printf '%s' "${MODELS[$1]}" | cut -d'|' -f"$2"; }   # model index, field number
+budget_mib() { if [ -n "$VRAM" ]; then awk -v g="$VRAM" 'BEGIN{print g*1024}'; else echo "$GPU_FREE"; fi; }
+need_mib() { awk -v b="$1" -v c="$2" -v base=$BASE_MIB -v sp=$SPARE_MIB -v kv=$KV_MIB_PER_1K 'BEGIN{printf "%d", b/1048576+base+sp+kv*c/1024}'; }
+fit_ctx() {
+  awk -v free="$(budget_mib)" -v b="$1" -v base=$BASE_MIB -v sp=$SPARE_MIB -v kv=$KV_MIB_PER_1K -v max=$MAX_CTX \
+    'BEGIN{c=int((free-b/1048576-base-sp)/kv)*1024; if (c>max) c=max; print c}'
+}
+show_models() {
+  if [ -n "$VRAM" ]; then say "planning for $VRAM GB of free VRAM (--vram)"
+  else say "GPU $GPU $GPU_NAME: $(awk -v b="$(budget_mib)" 'BEGIN{printf "%.1f", b/1024}') GB of VRAM free right now"; fi
+  REC=; local i c n=${#MODELS[@]}
+  for ((i = 0; i < n; i++)); do
+    c=$(fit_ctx "$(field $i 4)")
+    if [ -z "$REC" ] && [ "$(field $i 1)" != iq3_xxs-uncensored ] && [ "$c" -ge "$GOOD_CTX" ]; then REC=$i; fi
+  done
+  if [ -z "$REC" ]; then for ((i = n - 1; i >= 0; i--)); do [ "$(fit_ctx "$(field $i 4)")" -ge "$MIN_CTX" ] && { REC=$i; break; }; done; fi
+  echo
+  for ((i = 0; i < n; i++)); do
+    c=$(fit_ctx "$(field $i 4)")
+    local mark="  " fits; [ "$i" = "${REC:-x}" ] && mark="->"
+    if [ "$c" -lt "$MIN_CTX" ]; then fits="does not fit"; else fits="fits, context up to $((c / 1024))K"; fi
+    printf '%s %d  %-19s %5s GB  %-27s %s\n' "$mark" $((i + 1)) "$(field $i 1)" "$(awk -v b="$(field $i 4)" 'BEGIN{printf "%.1f", b/1e9}')" "$fits" "$(field $i 5)"
+  done
+  echo
+  echo "   Bigger file = smarter model. Context = how much text it keeps in mind at once (1K is about 750 words)."
+  echo "   Free VRAM depends on what else runs: close games and video in browsers to fit a bigger model."
+  echo
+}
+choose_model() {
+  show_models
+  local i=-1 k n=${#MODELS[@]}
+  if [ -n "$QUANT" ]; then
+    for ((k = 0; k < n; k++)); do [ "$(field $k 1)" = "${QUANT,,}" ] && i=$k; done
+    [ "$i" -ge 0 ] || die "--quant $QUANT is not one of: $(for ((k = 0; k < n; k++)); do printf '%s ' "$(field $k 1)"; done)"
+  elif [ -z "$REC" ]; then
+    die "no Qwen 4 35B-A3B fits in $(awk -v b="$(budget_mib)" 'BEGIN{printf "%.1f", b/1024}') GB of free VRAM — close other GPU programs, or use a bigger card"
+  elif [ -n "$YES" ] || [ ! -t 0 ]; then
+    i=$REC
+  else
+    local ans; read -r -p "Which one? Enter = $((REC + 1)) ($(field "$REC" 1)): " ans
+    if [ -z "$ans" ]; then i=$REC
+    elif [[ "$ans" =~ ^[0-9]+$ ]] && [ "$ans" -ge 1 ] && [ "$ans" -le "$n" ]; then i=$((ans - 1))
+    else die "type a number from 1 to $n"; fi
+  fi
+  PICK_KEY=$(field $i 1) PICK_REPO=$(field $i 2) PICK_FILE=$(field $i 3)
+  local fit; fit=$(fit_ctx "$(field $i 4)")
+  if [ "$CTX" -le 0 ]; then
+    [ "$fit" -ge "$MIN_CTX" ] || die "$PICK_KEY does not fit in the free VRAM — pick a smaller one"
+    CTX=$fit
+  elif [ "$CTX" -gt "$fit" ]; then warn "--ctx $CTX is more than fits ($fit) — the server may refuse to start"; fi
+  ok "model $PICK_KEY, context $CTX tokens"
 }
 
 # ---------------------------------------------------------------- release
@@ -158,19 +231,26 @@ hf_fetch() {  # repo file out — checks the size Hugging Face reports
 # ---------------------------------------------------------------- run
 run() {
   check strict
-  get_release
   mkdir -p "$DIR/models"
   if [ -n "$MODEL" ]; then
     [ -f "$MODEL" ] || die "no such model file: $MODEL"
     MODEL=$(realpath "$MODEL")
     [ -z "$TABLE" ] || { [ -f "$TABLE" ] || die "no such table file: $TABLE"; TABLE=$(realpath "$TABLE"); }
+    if [ "$CTX" -le 0 ]; then
+      CTX=$(fit_ctx "$(stat -c %s "$MODEL")")
+      [ "$CTX" -ge "$MIN_CTX" ] || die "$(basename "$MODEL") does not fit in the free VRAM"
+      ok "context $CTX tokens (the most that fits next to this model)"
+    fi
+    get_release
   else
+    choose_model
+    get_release
     local TFMT; case "$TABLE_FMT" in iq4_nl|IQ4_NL) TFMT=IQ4_NL ;; q8_0|Q8_0) TFMT=Q8_0 ;; bf16|BF16) TFMT=BF16 ;; *) die "--table-format is iq4_nl, q8_0 or bf16" ;; esac
     local TABLE_FILE=Qwen4-35B-A3B-ngram-table-$TFMT-ninfer-v3.ninfer
-    say "Qwen 4 35B-A3B (ready NInfer files by WaveCut, n-gram table $TFMT)"
-    hf_fetch "$MODEL_REPO" "$MODEL_FILE" "$DIR/models/$MODEL_FILE"
+    say "Qwen 4 35B-A3B $PICK_KEY (ready NInfer files by WaveCut, n-gram table $TFMT)"
+    hf_fetch "$PICK_REPO" "$PICK_FILE" "$DIR/models/$PICK_FILE"
     hf_fetch "$TABLE_REPO" "$TABLE_FILE" "$DIR/models/$TABLE_FILE"
-    MODEL=$DIR/models/$MODEL_FILE; TABLE=$DIR/models/$TABLE_FILE
+    MODEL=$DIR/models/$PICK_FILE; TABLE=$DIR/models/$TABLE_FILE
   fi
   local log=$DIR/ninfer-serve.log args=("$MODEL" --model-id "$ID" --max-context "$CTX" --port "$PORT")
   [ -n "$TABLE" ] && args+=(--ngram-table "$TABLE")
@@ -324,6 +404,7 @@ convert() {
 
 case "$CMD" in
   check) check ;;
+  models) check; show_models ;;
   run) run ;;
   convert) convert ;;
   ""|-h|--help|help) usage ;;
